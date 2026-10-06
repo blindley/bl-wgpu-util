@@ -42,6 +42,9 @@ pub struct BasicRendererDescriptor {
     /// If provided, this WGSL string will be used directly for the shader module, bypassing
     /// the automatic shader generation step.
     pub custom_shader: Option<String>,
+    /// If provided, this specifies the primitive topology to use for the render pipeline.
+    /// If not provided, the default is `TriangleList`.
+    pub topology: Option<wgpu::PrimitiveTopology>,
 }
 
 impl BasicRendererDescriptor {
@@ -553,7 +556,9 @@ fn create_pipeline(
             compilation_options: Default::default(),
         }),
         primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
+            topology: desc
+                .topology
+                .unwrap_or(wgpu::PrimitiveTopology::TriangleList),
             strip_index_format: None,
             front_face: wgpu::FrontFace::Ccw,
             cull_mode: None,
