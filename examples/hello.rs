@@ -28,9 +28,11 @@ impl Game {
             let desc = BasicRendererDescriptor {
                 vertex_format: vertex_desc,
                 hardcoded_vertices: {
+                    #[rustfmt::skip]
                     let vertices = [
-                        0.0f32, 0.8, 1.0, 0.0, 0.0, -0.8, -0.8, 0.0, 1.0, 0.0, 0.8, -0.8, 0.0, 0.0,
-                        1.0,
+                        0.0f32, 0.8, 1.0, 0.0, 0.0,
+                        -0.8, -0.8, 0.0, 1.0, 0.0,
+                        0.8, -0.8, 0.0, 0.0, 1.0,
                     ];
 
                     let vertices = bytemuck::cast_slice(&vertices).to_vec();
