@@ -1,6 +1,7 @@
 /// Manages a uniform buffer, its bind group layout, and the bind group itself.
 ///
 /// This struct simplifies the process of creating and updating uniform data for shaders.
+#[derive(Clone)]
 pub struct UniformBindingData {
     bind_group_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,

@@ -209,6 +209,7 @@ impl BasicRendererDescriptor {
 ///
 /// It provides several methods for rendering, either with or without vertex buffers,
 /// and methods to update uniform data and texture views.
+#[derive(Clone)]
 pub struct BasicRenderer {
     label: Option<String>,
     device: wgpu::Device,
@@ -525,7 +526,7 @@ fn create_pipeline(
 
     let mut vertex_layouts = Vec::new();
     if desc.hardcoded_vertices.is_none() {
-        vertex_layouts.push(vertex_layout);
+        vertex_layouts.push(Some(vertex_layout));
     }
 
     let depth_stencil = desc.has_depth.then(|| wgpu::DepthStencilState {

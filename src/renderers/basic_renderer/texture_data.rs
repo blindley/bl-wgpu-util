@@ -1,3 +1,4 @@
+#[derive(Clone)]
 pub struct TextureData {
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
