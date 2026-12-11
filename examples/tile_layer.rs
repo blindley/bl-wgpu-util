@@ -70,12 +70,11 @@ fn create_dummy_tileset() -> Image {
 
     let mut image = Image::new(image_size[0], image_size[1]);
 
-    for i in 0..image.data.len() {
-        if i % 4 == 3 {
-            image.data[i] = 255;
-        } else {
-            image.data[i] = ((i * i + i) % 200 + 55) as u8;
-        }
+    for i in 0..image.pixels.len() {
+        let r = (i % 256) as u8;
+        let g = ((i * i + i) % 256) as u8;
+        let b = ((i * i * i + 2 * i) % 256) as u8;
+        image.pixels[i] = [r, g, b, 255];
     }
 
     image
