@@ -488,4 +488,3 @@ fn create_bind_group(
         ],
     })
 }
-
