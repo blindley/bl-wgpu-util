@@ -20,6 +20,12 @@
 //! Editing a tile is a single texel write. Because nothing is filtered, there
 //! is no atlas bleeding.
 //!
+//! Positions outside the map are resolved by [`AddressModes`], set separately
+//! for the horizontal and vertical axes and always in whole tiles: repeat,
+//! mirror (tiles drawn normally), mirror with the tiles mirrored too, clamp to
+//! the edge tile, or clamp to a border that is a repeating tile or a flat
+//! color. By default nothing is drawn outside the map.
+//!
 //! A view is independent of any particular layer, so you can share one view
 //! between layers that move together, give each layer its own view for
 //! parallax, or draw one layer through several views (split screen, minimap).
@@ -92,9 +98,41 @@
 //! }
 //! ```
 
+//! # Address modes
+//!
+//! ```ignore
+//! use self::{AddressMode, AddressModes, Border};
+//!
+//! fn address(queue: &wgpu::Queue, layer: &mut TileLayer) {
+//!     // Wrap sideways, mirror (with mirrored tiles) vertically.
+//!     layer.set_address_modes(
+//!         queue,
+//!         AddressModes::new(AddressMode::Repeat, AddressMode::MirrorTiles),
+//!     );
+//!
+//!     // The outermost tiles repeat forever.
+//!     layer.set_address_modes(queue, AddressModes::both(AddressMode::ClampToEdge));
+//!
+//!     // Tile 7 fills everything outside the map...
+//!     layer.set_address_modes(
+//!         queue,
+//!         AddressModes::both(AddressMode::ClampToBorder).with_border(Border::Tile(7)),
+//!     );
+//!
+//!     // ...or a flat color does.
+//!     layer.set_address_modes(
+//!         queue,
+//!         AddressModes::both(AddressMode::ClampToBorder)
+//!             .with_border(Border::Color([0.1, 0.1, 0.2, 1.0])),
+//!     );
+//! }
+//! ```
+
+mod address;
 mod renderer;
 pub mod tile;
 
+pub use address::{AddressMode, AddressModes, Border};
 pub use renderer::{
     TileLayer, TileLayerDesc, TileView, TilemapPipeline, TilemapPipelineDesc, ViewParams,
 };

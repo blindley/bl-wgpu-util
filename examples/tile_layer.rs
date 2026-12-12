@@ -1,3 +1,6 @@
+mod common;
+use common::FrameRateTracker;
+
 use chad::winit::event::WindowEvent;
 use chad::{ChadApp, Config, Ctx, wgpu};
 // use glam::Vec4;
@@ -19,6 +22,7 @@ struct Controls {
 }
 
 struct Game {
+    framerate_tracker: FrameRateTracker,
     _offscreen_texture: wgpu::Texture,
     offscreen_texture_view: wgpu::TextureView,
     image_renderer: ImageRenderer,
@@ -80,7 +84,7 @@ impl Game {
                 tile_def_count: 20,
             };
 
-            let layer = TileLayer::new(&ctx.device, &ctx.queue, &tilemap_pipeline, &desc);
+            let mut layer = TileLayer::new(&ctx.device, &ctx.queue, &tilemap_pipeline, &desc);
 
             let mut tiles = Vec::new();
             for i in 0..(map_size[0] * map_size[1]) {
@@ -89,6 +93,17 @@ impl Game {
 
             layer.write_all(&ctx.queue, &tiles);
             layer.set_tile_defs(&ctx.queue, 10, &[TileDef::animated(10, 5, 400)]);
+
+            let address_modes = {
+                use tile_layer_renderer::{AddressMode, AddressModes, Border};
+                AddressModes {
+                    horizontal: AddressMode::MirrorMap,
+                    vertical: AddressMode::Repeat,
+                    border: Border::TRANSPARENT,
+                }
+            };
+
+            layer.set_address_modes(&ctx.queue, address_modes);
 
             layer
         };
@@ -100,6 +115,7 @@ impl Game {
         };
 
         Game {
+            framerate_tracker: FrameRateTracker::new(120),
             _offscreen_texture,
             offscreen_texture_view,
             image_renderer,
@@ -110,6 +126,24 @@ impl Game {
             controls: Default::default(),
             camera: [0.0, 0.0],
         }
+    }
+
+    pub fn report_fps(&self) {
+        let fps = self.framerate_tracker.fps().unwrap_or(0.0);
+        let avg_ms = self
+            .framerate_tracker
+            .average_frame_time()
+            .map(|d| d.as_secs_f64() * 1000.0)
+            .unwrap_or(0.0);
+        let low_1 = self.framerate_tracker.one_percent_low_fps().unwrap_or(0.0);
+
+        println!(
+            "Frame {:3} | FPS: {:5.1} | Avg: {:5.2} ms | 1% Low: {:5.1} FPS",
+            self.framerate_tracker.total_frames(),
+            fps,
+            avg_ms,
+            low_1
+        );
     }
 }
 
@@ -157,6 +191,7 @@ impl ChadApp for Game {
                         (Released, ArrowUp) => self.controls.up = false,
                         (Pressed, ArrowDown) => self.controls.down = true,
                         (Released, ArrowDown) => self.controls.down = false,
+                        (Pressed, KeyCode::KeyF) => self.report_fps(),
                         _ => (),
                     }
                 }
@@ -240,6 +275,8 @@ impl ChadApp for Game {
 
         let command_buffer = encoder.finish();
         ctx.queue.submit(std::iter::once(command_buffer));
+
+        self.framerate_tracker.tick();
     }
 }
 
@@ -249,5 +286,9 @@ fn load_hex_grid() -> Image {
 }
 
 fn main() {
-    chad::run::<Game>(Config::default()).unwrap();
+    let config = Config {
+        vsync: false,
+        ..Default::default()
+    };
+    chad::run::<Game>(config).unwrap();
 }

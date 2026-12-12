@@ -3,6 +3,7 @@ use std::num::NonZeroU64;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+use super::address::{AddressModes, Border};
 use super::tile::{self, TileDef};
 
 const SHADER_SOURCE: &str = include_str!("tilemap.wgsl");
@@ -203,10 +204,40 @@ pub struct TileLayerDesc<'a> {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct LayerUniform {
+    border_color: [f32; 4],
     map_size: [u32; 2],
     tile_size: [u32; 2],
     atlas_columns: u32,
-    _pad: u32,
+    mode_horizontal: u32,
+    mode_vertical: u32,
+    border_kind: u32,
+    border_tile: i32,
+    _pad: [u32; 3],
+}
+
+impl LayerUniform {
+    fn new(
+        map_size: [u32; 2],
+        tile_size: [u32; 2],
+        atlas_columns: u32,
+        address_modes: &AddressModes,
+    ) -> Self {
+        let (border_kind, border_color, border_tile) = match address_modes.border {
+            Border::Tile(value) => (0, [0.0; 4], value),
+            Border::Color(color) => (1, color, 0),
+        };
+        Self {
+            border_color,
+            map_size,
+            tile_size,
+            atlas_columns,
+            mode_horizontal: address_modes.horizontal as u32,
+            mode_vertical: address_modes.vertical as u32,
+            border_kind,
+            border_tile,
+            _pad: [0; 3],
+        }
+    }
 }
 
 /// One tile layer: a map of tile values, an atlas, and a tile definition
@@ -225,6 +256,8 @@ pub struct TileLayer {
     bind_group: wgpu::BindGroup,
     map_size: [u32; 2],
     tile_size: [u32; 2],
+    atlas_columns: u32,
+    address_modes: AddressModes,
     tile_def_count: u32,
 }
 
@@ -280,12 +313,8 @@ impl TileLayer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
 
-        let uniform = LayerUniform {
-            map_size: desc.map_size,
-            tile_size: desc.tile_size,
-            atlas_columns,
-            _pad: 0,
-        };
+        let address_modes = AddressModes::default();
+        let uniform = LayerUniform::new(desc.map_size, desc.tile_size, atlas_columns, &address_modes);
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: desc.label,
             contents: bytemuck::bytes_of(&uniform),
@@ -311,6 +340,8 @@ impl TileLayer {
             bind_group,
             map_size: desc.map_size,
             tile_size: desc.tile_size,
+            atlas_columns,
+            address_modes,
             tile_def_count: desc.tile_def_count,
         };
         // Textures start zeroed, which would be tile 0, so clear to empty.
@@ -340,13 +371,8 @@ impl TileLayer {
     ) {
         let atlas_columns = atlas_size[0] / self.tile_size[0];
         assert!(atlas_columns > 0, "atlas is narrower than one tile");
-        let uniform = LayerUniform {
-            map_size: self.map_size,
-            tile_size: self.tile_size,
-            atlas_columns,
-            _pad: 0,
-        };
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
+        self.atlas_columns = atlas_columns;
+        self.write_uniform(queue);
         self.atlas_view = atlas_view.clone();
         self.bind_group = create_layer_bind_group(
             device,
@@ -356,6 +382,31 @@ impl TileLayer {
             &self.atlas_view,
             &self.tile_defs_buffer,
         );
+    }
+
+    /// The current address modes.
+    pub fn address_modes(&self) -> AddressModes {
+        self.address_modes
+    }
+
+    /// Sets what is drawn for positions outside the map. New layers use
+    /// [`AddressModes::default`], which draws nothing outside the map.
+    ///
+    /// A [`Border::Tile`] value is looked up in the tile definition table like
+    /// any map cell, so its id must be below `tile_def_count`.
+    pub fn set_address_modes(&mut self, queue: &wgpu::Queue, address_modes: AddressModes) {
+        self.address_modes = address_modes;
+        self.write_uniform(queue);
+    }
+
+    fn write_uniform(&self, queue: &wgpu::Queue) {
+        let uniform = LayerUniform::new(
+            self.map_size,
+            self.tile_size,
+            self.atlas_columns,
+            &self.address_modes,
+        );
+        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
     }
 
     /// Uploads the whole map. `tiles` is row-major, `map_w * map_h` values.
