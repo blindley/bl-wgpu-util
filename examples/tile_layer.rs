@@ -9,6 +9,15 @@ use renderers::tile_layer_renderer::{self, TileLayer, TileView, TilemapPipeline}
 
 const VIEW_SIZE: [u32; 2] = [320, 240];
 
+#[derive(Debug, Clone, Copy, Default)]
+struct Controls {
+    shift: bool,
+    up: bool,
+    down: bool,
+    left: bool,
+    right: bool,
+}
+
 struct Game {
     _offscreen_texture: wgpu::Texture,
     offscreen_texture_view: wgpu::TextureView,
@@ -17,6 +26,8 @@ struct Game {
     tilemap_pipeline: TilemapPipeline,
     tile_view: TileView,
     time: f32,
+    controls: Controls,
+    camera: [f32; 2],
 }
 
 impl Game {
@@ -96,6 +107,8 @@ impl Game {
             tile_layer,
             tile_view,
             time: 0.0,
+            controls: Default::default(),
+            camera: [0.0, 0.0],
         }
     }
 }
@@ -106,13 +119,86 @@ impl ChadApp for Game {
     }
 
     fn event(&mut self, ctx: &mut Ctx, event: &WindowEvent) {
-        if let WindowEvent::CloseRequested = event {
-            ctx.exit();
+        use chad::winit;
+        use winit::event::{ElementState, KeyEvent};
+        use winit::keyboard::{KeyCode, PhysicalKey};
+
+        match event {
+            WindowEvent::CloseRequested => {
+                ctx.exit();
+            }
+
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key,
+                        state,
+                        repeat,
+                        ..
+                    },
+                ..
+            } => {
+                if let PhysicalKey::Code(KeyCode::Escape) = physical_key {
+                    if *state == ElementState::Pressed && !repeat {
+                        ctx.exit();
+                    }
+                } else if let PhysicalKey::Code(code) = physical_key {
+                    use ElementState::{Pressed, Released};
+                    use KeyCode::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ShiftLeft};
+
+                    match (state, code) {
+                        (Pressed, ShiftLeft) => self.controls.shift = true,
+                        (Released, ShiftLeft) => self.controls.shift = false,
+                        (Pressed, ArrowRight) => self.controls.right = true,
+                        (Released, ArrowRight) => self.controls.right = false,
+                        (Pressed, ArrowLeft) => self.controls.left = true,
+                        (Released, ArrowLeft) => self.controls.left = false,
+                        (Pressed, ArrowUp) => self.controls.up = true,
+                        (Released, ArrowUp) => self.controls.up = false,
+                        (Pressed, ArrowDown) => self.controls.down = true,
+                        (Released, ArrowDown) => self.controls.down = false,
+                        _ => (),
+                    }
+                }
+            }
+
+            _ => (),
         }
     }
 
     fn update(&mut self, ctx: &mut Ctx) {
         self.time += ctx.dt;
+
+        const SPEED: f32 = 160.0;
+        let move_vec = {
+            let mut move_vec = [0.0, 0.0];
+            if self.controls.up && !self.controls.down {
+                move_vec[1] = -1.0;
+            } else if self.controls.down && !self.controls.up {
+                move_vec[1] = 1.0;
+            }
+
+            if self.controls.left && !self.controls.right {
+                move_vec[0] = -1.0;
+            } else if self.controls.right && !self.controls.left {
+                move_vec[0] = 1.0;
+            }
+
+            if move_vec[0] != 0.0 && move_vec[1] != 0.0 {
+                const SQRT_HALF: f32 = 0.70710678;
+                move_vec[0] *= SQRT_HALF;
+                move_vec[1] *= SQRT_HALF;
+            }
+
+            let multiplier = if self.controls.shift { 4.0 } else { 1.0 };
+
+            move_vec[0] *= SPEED * ctx.dt * multiplier;
+            move_vec[1] *= SPEED * ctx.dt * multiplier;
+            move_vec
+        };
+
+        self.camera[0] += move_vec[0];
+        self.camera[1] += move_vec[1];
     }
 
     fn frame(&mut self, ctx: &mut Ctx, view: &wgpu::TextureView) {
@@ -140,7 +226,7 @@ impl ChadApp for Game {
                 use tile_layer_renderer::ViewParams;
                 let viewport_size = [VIEW_SIZE[0] as f32, VIEW_SIZE[1] as f32];
                 ViewParams::new(viewport_size)
-                    .with_camera([0.0, 0.0])
+                    .with_camera(self.camera)
                     .with_zoom(1.0)
                     .with_time_ms((self.time * 1000.0) as u32)
             };
