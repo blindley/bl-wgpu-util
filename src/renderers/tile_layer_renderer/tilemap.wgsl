@@ -5,16 +5,25 @@
 // (negative = empty), resolves animation through a tile-definition table, and
 // fetches the final texel from the atlas with an exact integer `textureLoad`.
 // There is no filtering anywhere, so there is no atlas bleeding and no seams.
+//
+// Bind group 0 holds the layer (map, atlas, tile definitions) and changes only
+// when the layer's contents change. Bind group 1 holds the view (viewport,
+// camera, zoom, animation clock, opacity), which can change every frame.
 
-struct Params {
+struct LayerParams {
+    map_size: vec2<u32>,  // map size in tiles
+    tile_size: vec2<u32>, // tile size in atlas / world pixels
+    atlas_columns: u32,   // tiles per atlas row
+    _pad: u32,
+}
+
+struct ViewParams {
     viewport_size: vec2<f32>, // size of the viewport in framebuffer pixels
     camera: vec2<f32>,        // world pixel at the viewport's top-left corner
-    map_size: vec2<u32>,      // map size in tiles
-    tile_size: vec2<u32>,     // tile size in atlas / world pixels
-    atlas_columns: u32,       // tiles per atlas row
-    time_ms: u32,             // animation clock in milliseconds
     zoom: f32,                // screen pixels per world pixel
+    time_ms: u32,             // animation clock in milliseconds
     opacity: f32,             // layer opacity, 0..1
+    _pad: u32,
 }
 
 struct TileDef {
@@ -29,10 +38,12 @@ const FLIP_X: u32 = 0x10000u;
 const FLIP_Y: u32 = 0x20000u;
 const FLIP_DIAGONAL: u32 = 0x40000u;
 
-@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(0) var<uniform> layer_params: LayerParams;
 @group(0) @binding(1) var map_tex: texture_2d<i32>;
 @group(0) @binding(2) var atlas_tex: texture_2d<f32>;
 @group(0) @binding(3) var<storage, read> tile_defs: array<TileDef>;
+
+@group(1) @binding(0) var<uniform> view_params: ViewParams;
 
 struct VsOut {
     @builtin(position) position: vec4<f32>,
@@ -51,11 +62,11 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let world = params.camera + (in.uv * params.viewport_size) / params.zoom;
-    let tile_size_f = vec2<f32>(params.tile_size);
+    let world = view_params.camera + (in.uv * view_params.viewport_size) / view_params.zoom;
+    let tile_size_f = vec2<f32>(layer_params.tile_size);
     let tile_f = floor(world / tile_size_f);
 
-    if (any(tile_f < vec2<f32>(0.0)) || any(tile_f >= vec2<f32>(params.map_size))) {
+    if (any(tile_f < vec2<f32>(0.0)) || any(tile_f >= vec2<f32>(layer_params.map_size))) {
         discard;
     }
 
@@ -67,8 +78,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let id = bits & ID_MASK;
 
     // Pixel inside the tile.
-    let tw = i32(params.tile_size.x);
-    let th = i32(params.tile_size.y);
+    let tw = i32(layer_params.tile_size.x);
+    let th = i32(layer_params.tile_size.y);
     var local = vec2<i32>(floor(world - tile_f * tile_size_f));
     local = clamp(local, vec2<i32>(0), vec2<i32>(tw - 1, th - 1));
 
@@ -84,13 +95,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let def = tile_defs[id];
     var frame = 0u;
     if (def.frame_count > 1u && def.frame_ms > 0u) {
-        frame = (params.time_ms / def.frame_ms) % def.frame_count;
+        frame = (view_params.time_ms / def.frame_ms) % def.frame_count;
     }
     let atlas_index = def.first_frame + frame;
-    let col = atlas_index % params.atlas_columns;
-    let row = atlas_index / params.atlas_columns;
-    let origin = vec2<i32>(i32(col * params.tile_size.x), i32(row * params.tile_size.y));
+    let col = atlas_index % layer_params.atlas_columns;
+    let row = atlas_index / layer_params.atlas_columns;
+    let origin = vec2<i32>(i32(col * layer_params.tile_size.x), i32(row * layer_params.tile_size.y));
 
     let color = textureLoad(atlas_tex, origin + local, 0);
-    return vec4<f32>(color.rgb, color.a * params.opacity);
+    return vec4<f32>(color.rgb, color.a * view_params.opacity);
 }

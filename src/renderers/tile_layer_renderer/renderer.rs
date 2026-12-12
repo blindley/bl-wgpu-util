@@ -7,13 +7,14 @@ use super::tile::{self, TileDef};
 
 const SHADER_SOURCE: &str = include_str!("tilemap.wgsl");
 
-/// The GPU pipeline shared by every [`TileLayer`] that renders into the same
-/// kind of target.
+/// The GPU pipeline shared by every [`TileLayer`] and [`TileView`] that render
+/// into the same kind of target.
 ///
 /// Create one per (color format, sample count, depth format) combination.
 pub struct TilemapPipeline {
     pipeline: wgpu::RenderPipeline,
-    bind_group_layout: wgpu::BindGroupLayout,
+    layer_layout: wgpu::BindGroupLayout,
+    view_layout: wgpu::BindGroupLayout,
 }
 
 /// Describes the render target a [`TilemapPipeline`] draws into.
@@ -50,17 +51,20 @@ impl TilemapPipeline {
 
     /// Creates the pipeline with full control over the target description.
     pub fn with_desc(device: &wgpu::Device, desc: &TilemapPipelineDesc) -> Self {
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("tilemap bind group layout"),
+        // Group 0: the layer (data that rarely changes).
+        let layer_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tilemap layer bind group layout"),
             entries: &[
-                // 0: layer parameters
+                // 0: layer parameters (map size, tile size, atlas columns)
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(std::mem::size_of::<Params>() as u64),
+                        min_binding_size: NonZeroU64::new(
+                            std::mem::size_of::<LayerUniform>() as u64
+                        ),
                     },
                     count: None,
                 },
@@ -100,9 +104,24 @@ impl TilemapPipeline {
             ],
         });
 
+        // Group 1: the view (data that can change every frame).
+        let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tilemap view bind group layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(std::mem::size_of::<ViewUniform>() as u64),
+                },
+                count: None,
+            }],
+        });
+
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("tilemap pipeline layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
+            bind_group_layouts: &[Some(&layer_layout), Some(&view_layout)],
             immediate_size: 0,
         });
 
@@ -143,19 +162,21 @@ impl TilemapPipeline {
 
         Self {
             pipeline,
-            bind_group_layout,
+            layer_layout,
+            view_layout,
         }
     }
 
-    /// Records the draw call for `layer` into `pass`.
+    /// Records the draw call for `layer` seen through `view` into `pass`.
     ///
     /// The layer covers the pass's current viewport (the whole target unless
     /// you called `set_viewport`). Use `set_scissor_rect` to clip it further.
-    /// This sets the pipeline and bind group 0 and leaves everything else in
-    /// the pass alone.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, layer: &TileLayer) {
+    /// This sets the pipeline and bind groups 0 and 1 and leaves everything
+    /// else in the pass alone.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, layer: &TileLayer, view: &TileView) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &layer.bind_group, &[]);
+        pass.set_bind_group(1, &view.bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
 }
@@ -179,59 +200,31 @@ pub struct TileLayerDesc<'a> {
     pub tile_def_count: u32,
 }
 
-/// Per-frame view state for a layer.
-#[derive(Clone, Copy, Debug)]
-pub struct LayerView {
-    /// Size in pixels of the viewport the layer is drawn into. Must match the
-    /// actual viewport (or render target size if you did not set one).
-    pub viewport_size: [f32; 2],
-    /// World position, in pixels, shown at the top-left of the viewport.
-    pub camera: [f32; 2],
-    /// Screen pixels per world pixel. Integer values keep pixel art crisp.
-    pub zoom: f32,
-    /// Animation clock in milliseconds.
-    pub time_ms: u32,
-    /// Layer opacity, 0.0 to 1.0.
-    pub opacity: f32,
-}
-
-impl LayerView {
-    pub fn new(viewport_size: [f32; 2]) -> Self {
-        Self {
-            viewport_size,
-            camera: [0.0, 0.0],
-            zoom: 1.0,
-            time_ms: 0,
-            opacity: 1.0,
-        }
-    }
-}
-
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Params {
-    viewport_size: [f32; 2],
-    camera: [f32; 2],
+struct LayerUniform {
     map_size: [u32; 2],
     tile_size: [u32; 2],
     atlas_columns: u32,
-    time_ms: u32,
-    zoom: f32,
-    opacity: f32,
+    _pad: u32,
 }
 
 /// One tile layer: a map of tile values, an atlas, and a tile definition
-/// table. Draw it with [`TilemapPipeline::draw`].
+/// table.
+///
+/// A layer only changes when you edit tiles, tile definitions, or swap the
+/// atlas. How it is seen (camera, zoom, animation clock, opacity) lives in a
+/// separate [`TileView`], so drawing never modifies the layer. Draw it with
+/// [`TilemapPipeline::draw`].
 pub struct TileLayer {
     map_texture: wgpu::Texture,
     map_view: wgpu::TextureView,
     atlas_view: wgpu::TextureView,
-    params_buffer: wgpu::Buffer,
+    uniform_buffer: wgpu::Buffer,
     tile_defs_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     map_size: [u32; 2],
     tile_size: [u32; 2],
-    atlas_columns: u32,
     tile_def_count: u32,
 }
 
@@ -287,27 +280,23 @@ impl TileLayer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
 
-        let params = Params {
-            viewport_size: [1.0, 1.0],
-            camera: [0.0, 0.0],
+        let uniform = LayerUniform {
             map_size: desc.map_size,
             tile_size: desc.tile_size,
             atlas_columns,
-            time_ms: 0,
-            zoom: 1.0,
-            opacity: 1.0,
+            _pad: 0,
         };
-        let params_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: desc.label,
-            contents: bytemuck::bytes_of(&params),
+            contents: bytemuck::bytes_of(&uniform),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
         let atlas_view = desc.atlas_view.clone();
-        let bind_group = create_bind_group(
+        let bind_group = create_layer_bind_group(
             device,
-            &pipeline.bind_group_layout,
-            &params_buffer,
+            &pipeline.layer_layout,
+            &uniform_buffer,
             &map_view,
             &atlas_view,
             &tile_defs_buffer,
@@ -317,12 +306,11 @@ impl TileLayer {
             map_texture,
             map_view,
             atlas_view,
-            params_buffer,
+            uniform_buffer,
             tile_defs_buffer,
             bind_group,
             map_size: desc.map_size,
             tile_size: desc.tile_size,
-            atlas_columns,
             tile_def_count: desc.tile_def_count,
         };
         // Textures start zeroed, which would be tile 0, so clear to empty.
@@ -345,18 +333,25 @@ impl TileLayer {
     pub fn set_atlas(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         pipeline: &TilemapPipeline,
         atlas_view: &wgpu::TextureView,
         atlas_size: [u32; 2],
     ) {
-        let columns = atlas_size[0] / self.tile_size[0];
-        assert!(columns > 0, "atlas is narrower than one tile");
-        self.atlas_columns = columns;
+        let atlas_columns = atlas_size[0] / self.tile_size[0];
+        assert!(atlas_columns > 0, "atlas is narrower than one tile");
+        let uniform = LayerUniform {
+            map_size: self.map_size,
+            tile_size: self.tile_size,
+            atlas_columns,
+            _pad: 0,
+        };
+        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
         self.atlas_view = atlas_view.clone();
-        self.bind_group = create_bind_group(
+        self.bind_group = create_layer_bind_group(
             device,
-            &pipeline.bind_group_layout,
-            &self.params_buffer,
+            &pipeline.layer_layout,
+            &self.uniform_buffer,
             &self.map_view,
             &self.atlas_view,
             &self.tile_defs_buffer,
@@ -439,28 +434,132 @@ impl TileLayer {
         let offset = first_id as u64 * std::mem::size_of::<TileDef>() as u64;
         queue.write_buffer(&self.tile_defs_buffer, offset, bytemuck::cast_slice(defs));
     }
+}
 
-    /// Updates camera, zoom, animation clock and opacity. Call this before
-    /// recording the draw, at least once and again whenever anything changes.
-    pub fn set_view(&self, queue: &wgpu::Queue, view: &LayerView) {
-        let params = Params {
-            viewport_size: view.viewport_size,
-            camera: view.camera,
-            map_size: self.map_size,
-            tile_size: self.tile_size,
-            atlas_columns: self.atlas_columns,
-            time_ms: view.time_ms,
-            zoom: view.zoom,
-            opacity: view.opacity,
-        };
-        queue.write_buffer(&self.params_buffer, 0, bytemuck::bytes_of(&params));
+/// How a layer is seen: viewport size, camera, zoom, animation clock, opacity.
+///
+/// This is plain data. Upload it to a [`TileView`] with [`TileView::update`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewParams {
+    /// Size in pixels of the viewport the layer is drawn into. Must match the
+    /// actual viewport (or render target size if you did not set one).
+    pub viewport_size: [f32; 2],
+    /// World position, in pixels, shown at the top-left of the viewport.
+    pub camera: [f32; 2],
+    /// Screen pixels per world pixel. Integer values keep pixel art crisp.
+    pub zoom: f32,
+    /// Animation clock in milliseconds.
+    pub time_ms: u32,
+    /// Layer opacity, 0.0 to 1.0.
+    pub opacity: f32,
+}
+
+impl ViewParams {
+    /// Camera at the map's top-left, zoom 1, time 0, fully opaque.
+    pub fn new(viewport_size: [f32; 2]) -> Self {
+        Self {
+            viewport_size,
+            camera: [0.0, 0.0],
+            zoom: 1.0,
+            time_ms: 0,
+            opacity: 1.0,
+        }
+    }
+
+    /// Sets the camera position.
+    pub fn with_camera(mut self, camera: [f32; 2]) -> Self {
+        self.camera = camera;
+        self
+    }
+
+    /// Sets the zoom.
+    pub fn with_zoom(mut self, zoom: f32) -> Self {
+        self.zoom = zoom;
+        self
+    }
+
+    /// Sets the animation clock.
+    pub fn with_time_ms(mut self, time_ms: u32) -> Self {
+        self.time_ms = time_ms;
+        self
+    }
+
+    /// Sets the opacity.
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
     }
 }
 
-fn create_bind_group(
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ViewUniform {
+    viewport_size: [f32; 2],
+    camera: [f32; 2],
+    zoom: f32,
+    time_ms: u32,
+    opacity: f32,
+    _pad: u32,
+}
+
+impl From<&ViewParams> for ViewUniform {
+    fn from(p: &ViewParams) -> Self {
+        Self {
+            viewport_size: p.viewport_size,
+            camera: p.camera,
+            zoom: p.zoom,
+            time_ms: p.time_ms,
+            opacity: p.opacity,
+            _pad: 0,
+        }
+    }
+}
+
+/// The GPU side of a [`ViewParams`]: a tiny uniform buffer plus its bind group.
+///
+/// A view is independent of any particular layer. Pass the same view with
+/// several layers that should share a camera, give each layer its own view for
+/// parallax, or draw one layer through several views (split screen, minimap).
+/// Updating a view never touches a [`TileLayer`].
+pub struct TileView {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+impl TileView {
+    /// Creates a view with the given initial parameters.
+    pub fn new(device: &wgpu::Device, pipeline: &TilemapPipeline, params: &ViewParams) -> Self {
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("tilemap view"),
+            contents: bytemuck::bytes_of(&ViewUniform::from(params)),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tilemap view bind group"),
+            layout: &pipeline.view_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        Self { buffer, bind_group }
+    }
+
+    /// Uploads new parameters. Call this before the pass that draws with this
+    /// view is submitted, whenever the camera, zoom, clock, etc. change.
+    pub fn update(&self, queue: &wgpu::Queue, params: &ViewParams) {
+        queue.write_buffer(
+            &self.buffer,
+            0,
+            bytemuck::bytes_of(&ViewUniform::from(params)),
+        );
+    }
+}
+
+fn create_layer_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    params: &wgpu::Buffer,
+    uniform: &wgpu::Buffer,
     map: &wgpu::TextureView,
     atlas: &wgpu::TextureView,
     tile_defs: &wgpu::Buffer,
@@ -471,7 +570,7 @@ fn create_bind_group(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: params.as_entire_binding(),
+                resource: uniform.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 1,

@@ -5,7 +5,9 @@ use chad::{ChadApp, Config, Ctx, wgpu};
 use bl_wgpu_util::image::Image;
 use bl_wgpu_util::renderers;
 use renderers::image_renderer::ImageRenderer;
-use renderers::tile_layer_renderer::{self, TileLayer, TilemapPipeline};
+use renderers::tile_layer_renderer::{self, TileLayer, TileView, TilemapPipeline};
+
+const VIEW_SIZE: [u32; 2] = [320, 240];
 
 struct Game {
     _offscreen_texture: wgpu::Texture,
@@ -13,6 +15,7 @@ struct Game {
     image_renderer: ImageRenderer,
     tile_layer: TileLayer,
     tilemap_pipeline: TilemapPipeline,
+    tile_view: TileView,
     time: f32,
 }
 
@@ -22,7 +25,7 @@ impl Game {
             let usage = wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::RENDER_ATTACHMENT;
-            let image = Image::new(320, 240);
+            let image = Image::new(VIEW_SIZE[0], VIEW_SIZE[1]);
             let texture = image
                 .create_texture(&ctx.device, &ctx.queue, usage)
                 .unwrap();
@@ -58,7 +61,7 @@ impl Game {
             let atlas_view = &atlas_texture.create_view(&Default::default());
 
             let desc = TileLayerDesc {
-                label: None,
+                label: Some("ground"),
                 map_size,
                 tile_size: [32, 32],
                 atlas_view,
@@ -79,12 +82,19 @@ impl Game {
             layer
         };
 
+        let tile_view = {
+            use tile_layer_renderer::ViewParams;
+            let view_size = [VIEW_SIZE[0] as f32, VIEW_SIZE[1] as f32];
+            TileView::new(&ctx.device, &tilemap_pipeline, &ViewParams::new(view_size))
+        };
+
         Game {
             _offscreen_texture,
             offscreen_texture_view,
             image_renderer,
             tilemap_pipeline,
             tile_layer,
+            tile_view,
             time: 0.0,
         }
     }
@@ -126,15 +136,18 @@ impl ChadApp for Game {
                 multiview_mask: None,
             });
 
-            use tile_layer_renderer::LayerView;
+            let params = {
+                use tile_layer_renderer::ViewParams;
+                let viewport_size = [VIEW_SIZE[0] as f32, VIEW_SIZE[1] as f32];
+                ViewParams::new(viewport_size)
+                    .with_camera([0.0, 0.0])
+                    .with_zoom(1.0)
+                    .with_time_ms((self.time * 1000.0) as u32)
+            };
 
-            let mut layer_view = LayerView::new([320.0, 240.0]);
-            layer_view.camera = [0.0, 0.0];
-            layer_view.zoom = 1.0;
-            layer_view.time_ms = (self.time * 1000.0) as u32;
-
-            self.tile_layer.set_view(&ctx.queue, &layer_view);
-            self.tilemap_pipeline.draw(&mut pass, &self.tile_layer);
+            self.tile_view.update(&ctx.queue, &params);
+            self.tilemap_pipeline
+                .draw(&mut pass, &self.tile_layer, &self.tile_view);
         }
 
         self.image_renderer.render(&mut encoder, view, None);
