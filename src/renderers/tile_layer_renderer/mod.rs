@@ -26,6 +26,15 @@
 //! the edge tile, or clamp to a border that is a repeating tile or a flat
 //! color. By default nothing is drawn outside the map.
 //!
+//! Mode 7 style transforms are supported: a 2x2 matrix around a pivot
+//! ([`Transform`]) applied to each pixel's screen position, after which the
+//! view's camera is added, so the camera moves around the map the same way
+//! whatever the transform does. Use one transform for all pixels (set on the
+//! view), or give a [`TransformTable`] to get one per pixel row, per pixel
+//! column, or a layer position per pixel. Tables live in
+//! GPU buffers, so you upload them only when they change, and a compute shader
+//! can fill them instead of the CPU.
+//!
 //! A view is independent of any particular layer, so you can share one view
 //! between layers that move together, give each layer its own view for
 //! parallax, or draw one layer through several views (split screen, minimap).
@@ -128,12 +137,87 @@
 //! }
 //! ```
 
+//! # Transforms (Mode 7)
+//!
+//! ```ignore
+//! use self::{Transform, TransformTable, ViewParams};
+//!
+//! // One transform for every pixel: rotate the picture around the middle of
+//! // the screen. The camera still says where on the map you are. (Transforms
+//! // are inverse mappings, so a positive angle turns the picture the other way.)
+//! fn spin(
+//!     queue: &wgpu::Queue,
+//!     view: &TileView,
+//!     viewport_size: [f32; 2],
+//!     camera: [f32; 2],
+//!     angle: f32,
+//! ) {
+//!     let center = [viewport_size[0] / 2.0, viewport_size[1] / 2.0];
+//!     let params = ViewParams::new(viewport_size)
+//!         .with_camera(camera)
+//!         .with_transform(Transform::rotation(angle, center));
+//!     view.update(queue, &params);
+//! }
+//!
+//! // A different transform per pixel row: a floor receding to a horizon. The
+//! // table only describes the shape of the perspective, so build it once (and
+//! // again only if the shape changes). The view's camera then moves around
+//! // the map as usual: it is the layer position that appears at the middle of
+//! // `anchor_row`, looking up the map.
+//! fn floor(
+//!     device: &wgpu::Device,
+//!     queue: &wgpu::Queue,
+//!     pipeline: &TilemapPipeline,
+//!     viewport_size: [u32; 2],
+//! ) -> TransformTable {
+//!     let [w, h] = viewport_size;
+//!     let (w, h) = (w as f32, h as f32);
+//!     let horizon = h * 0.4;
+//!     let focal = 100.0;
+//!     let height = 20.0;
+//!     let anchor_row = h * 0.8;
+//!     let anchor_depth = focal * height / (anchor_row + 0.5 - horizon);
+//!     let table = TransformTable::per_row(device, pipeline, viewport_size[1]);
+//!     let rows: Vec<Transform> = (0..viewport_size[1])
+//!         .map(|y| {
+//!             let below = (y as f32 + 0.5 - horizon).max(0.5);
+//!             let s = height / below; // layer pixels per screen pixel sideways
+//!             let depth = s * focal; // layer pixels ahead of the camera
+//!             // x spreads out with depth; y is fixed for the whole row.
+//!             Transform::new([[s, 0.0], [0.0, 0.0]], [w / 2.0, 0.0])
+//!                 .with_offset([-w / 2.0, anchor_depth - depth])
+//!         })
+//!         .collect();
+//!     table.write_transforms(queue, 0, &rows);
+//!     table
+//! }
+//!
+//! // Drawing with the table; set the camera on the view as usual.
+//! fn draw_floor(
+//!     pass: &mut wgpu::RenderPass<'_>,
+//!     pipeline: &TilemapPipeline,
+//!     layer: &TileLayer,
+//!     view: &TileView,
+//!     table: &TransformTable,
+//! ) {
+//!     pipeline.draw_with_transforms(pass, layer, view, table);
+//! }
+//! ```
+//!
+//! A [`TransformTable::per_pixel`] table holds the layer position of every
+//! pixel instead (`[f32; 2]`, written with
+//! [`write_positions`](TransformTable::write_positions)), which suits a
+//! precomputed warp or a compute shader. The camera is added to those
+//! positions too.
+
 mod address;
 mod renderer;
 pub mod tile;
+mod transform;
 
 pub use address::{AddressMode, AddressModes, Border};
 pub use renderer::{
     TileLayer, TileLayerDesc, TileView, TilemapPipeline, TilemapPipelineDesc, ViewParams,
 };
 pub use tile::TileDef;
+pub use transform::{Transform, TransformMode, TransformTable};

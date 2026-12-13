@@ -6,6 +6,13 @@
 // fetches the final texel from the atlas with an exact integer `textureLoad`.
 // There is no filtering anywhere, so there is no atlas bleeding and no seams.
 //
+// Which layer position each pixel reads is normally pixel / zoom + camera. A
+// Mode 7 style transform (2x2 matrix around a pivot) is applied to pixel / zoom
+// first, and the camera is added to the result: the transform is one for all
+// pixels (in the view), or taken from a table per pixel row or per pixel column
+// (group 2). A per-pixel table instead holds each pixel's position directly,
+// and the camera is added to that.
+//
 // Positions outside the map are resolved per axis by an address mode (repeat,
 // mirror, mirror with mirrored tiles, clamp to the edge tile, or a border that
 // is either a repeating tile or a flat color), always in whole tiles.
@@ -28,12 +35,28 @@ struct LayerParams {
     _pad2: u32,
 }
 
+// world = matrix * (p - center) + center + offset, matrix = (a, b, c, d)
+// row-major. 32 bytes, so it can be stored in an array.
+struct TransformEntry {
+    matrix: vec4<f32>,
+    center: vec2<f32>,
+    offset: vec2<f32>,
+}
+
 struct ViewParams {
     viewport_size: vec2<f32>, // size of the viewport in framebuffer pixels
-    camera: vec2<f32>,        // world pixel at the viewport's top-left corner
+    camera: vec2<f32>,        // layer position added after the transform
     zoom: f32,                // screen pixels per world pixel
     time_ms: u32,             // animation clock in milliseconds
     opacity: f32,             // layer opacity, 0..1
+    _pad: u32,
+    transform: TransformEntry, // used when no table is bound (TABLE_GLOBAL)
+}
+
+struct TableParams {
+    mode: u32,   // TABLE_*
+    width: u32,  // columns (per column) or pixels per row (per pixel)
+    height: u32, // rows (per row) or pixel rows (per pixel)
     _pad: u32,
 }
 
@@ -50,6 +73,11 @@ const MODE_MIRROR_TILES: u32 = 2u;
 const MODE_CLAMP_TO_EDGE: u32 = 3u;
 const MODE_CLAMP_TO_BORDER: u32 = 4u;
 
+const TABLE_GLOBAL: u32 = 0u;
+const TABLE_PER_ROW: u32 = 1u;
+const TABLE_PER_COLUMN: u32 = 2u;
+const TABLE_PER_PIXEL: u32 = 3u;
+
 const ID_MASK: u32 = 0xFFFFu;
 const FLIP_X: u32 = 0x10000u;
 const FLIP_Y: u32 = 0x20000u;
@@ -61,6 +89,12 @@ const FLIP_DIAGONAL: u32 = 0x40000u;
 @group(0) @binding(3) var<storage, read> tile_defs: array<TileDef>;
 
 @group(1) @binding(0) var<uniform> view_params: ViewParams;
+
+// Group 2: the transform table. Bindings 1 and 2 are the same buffer read as
+// two array types; only the one matching `table_params.mode` is used.
+@group(2) @binding(0) var<uniform> table_params: TableParams;
+@group(2) @binding(1) var<storage, read> transforms: array<TransformEntry>;
+@group(2) @binding(2) var<storage, read> positions: array<vec2<f32>>;
 
 struct VsOut {
     @builtin(position) position: vec4<f32>,
@@ -75,6 +109,33 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VsOut {
     out.position = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
     out.uv = uv;
     return out;
+}
+
+fn apply_transform(t: TransformEntry, p: vec2<f32>) -> vec2<f32> {
+    let d = p - t.center;
+    let m = vec2<f32>(t.matrix.x * d.x + t.matrix.y * d.y, t.matrix.z * d.x + t.matrix.w * d.y);
+    return m + t.center + t.offset;
+}
+
+// The layer position this pixel reads, before address modes.
+fn layer_position(screen: vec2<f32>) -> vec2<f32> {
+    let mode = table_params.mode;
+    if (mode == TABLE_PER_PIXEL) {
+        let last = vec2<i32>(i32(table_params.width) - 1, i32(table_params.height) - 1);
+        let px = clamp(vec2<i32>(floor(screen)), vec2<i32>(0), last);
+        return positions[u32(px.y) * table_params.width + u32(px.x)] + view_params.camera;
+    }
+
+    let p = screen / view_params.zoom;
+    if (mode == TABLE_PER_ROW) {
+        let row = clamp(i32(floor(screen.y)), 0, i32(table_params.height) - 1);
+        return apply_transform(transforms[row], p) + view_params.camera;
+    }
+    if (mode == TABLE_PER_COLUMN) {
+        let col = clamp(i32(floor(screen.x)), 0, i32(table_params.width) - 1);
+        return apply_transform(transforms[col], p) + view_params.camera;
+    }
+    return apply_transform(view_params.transform, p) + view_params.camera;
 }
 
 struct Axis {
@@ -111,7 +172,7 @@ fn resolve_axis(t: i32, size: i32, mode: u32) -> Axis {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let world = view_params.camera + (in.uv * view_params.viewport_size) / view_params.zoom;
+    let world = layer_position(in.uv * view_params.viewport_size);
     let tile_size_f = vec2<f32>(layer_params.tile_size);
     let tile_f = floor(world / tile_size_f);
 

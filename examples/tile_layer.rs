@@ -8,17 +8,79 @@ use chad::{ChadApp, Config, Ctx, wgpu};
 use bl_wgpu_util::image::Image;
 use bl_wgpu_util::renderers;
 use renderers::image_renderer::ImageRenderer;
-use renderers::tile_layer_renderer::{self, TileLayer, TileView, TilemapPipeline};
+use renderers::tile_layer_renderer::{
+    self, TileLayer, TileView, TilemapPipeline, Transform, TransformTable,
+};
 
-const VIEW_SIZE: [u32; 2] = [320, 240];
+const VIEW_SIZE: [u32; 2] = [256, 224];
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Controls {
     shift: bool,
+    ctrl: bool,
     up: bool,
     down: bool,
     left: bool,
     right: bool,
+}
+
+fn perspective_rows(
+    viewport: [u32; 2], // pixels
+    horizon: f32,       // screen row of the horizon (sets the pitch)
+    focal: f32,         // focal length in pixels (bigger = narrower view)
+    height: f32,        // camera height in layer pixels
+    position: [f32; 2], // camera position in layer pixels
+    heading: f32,       // radians; 0 looks up the map, positive turns clockwise
+) -> Vec<Transform> {
+    let [w, h] = viewport;
+    let w = w as f32;
+    let (sin, cos) = heading.sin_cos();
+    let forward = [sin, -cos];
+    let right = [cos, sin];
+
+    (0..h)
+        .map(|y| {
+            let below = (y as f32 + 0.5 - horizon).max(0.5);
+            let s = height / below; // layer pixels per screen pixel, sideways
+            let depth = s * focal; // layer pixels ahead of the camera
+            Transform::new([[s * right[0], 0.0], [s * right[1], 0.0]], [w / 2.0, 0.0]).with_offset(
+                [
+                    position[0] + depth * forward[0] - w / 2.0,
+                    position[1] + depth * forward[1],
+                ],
+            )
+        })
+        .collect()
+}
+
+fn slight_perspective_rows(
+    viewport: [u32; 2],
+    ratio: f32, // tile width at the bottom row / tile width at the top row, e.g. 1.5
+    bottom_scale: f32, // layer pixels per screen pixel at the bottom row (1.0 = native size)
+    anchor_row: f32, // screen row where the camera position appears
+    heading: f32, // radians; 0 looks up the map, positive turns clockwise
+) -> Vec<Transform> {
+    let [w, h] = viewport;
+    let (w, h) = (w as f32, h as f32);
+    let horizon = (0.5 * ratio + 0.5 - h) / (ratio - 1.0); // negative: above the screen
+    let bottom = h - 0.5 - horizon;
+    let height = bottom_scale * bottom;
+    let focal = bottom; // keeps tiles square at the bottom row
+    let anchor_depth = focal * height / (anchor_row + 0.5 - horizon);
+
+    let (sin, cos) = heading.sin_cos();
+    let forward = [sin, -cos];
+    let right = [cos, sin];
+    (0..viewport[1])
+        .map(|y| {
+            let below = (y as f32 + 0.5 - horizon).max(0.5);
+            let s = height / below;
+            let depth = s * focal;
+            let d = depth - anchor_depth;
+            Transform::new([[s * right[0], 0.0], [s * right[1], 0.0]], [w / 2.0, 0.0])
+                .with_offset([d * forward[0] - w / 2.0, d * forward[1]])
+        })
+        .collect()
 }
 
 struct Game {
@@ -32,6 +94,7 @@ struct Game {
     time: f32,
     controls: Controls,
     camera: [f32; 2],
+    transform_table: TransformTable,
 }
 
 impl Game {
@@ -94,16 +157,18 @@ impl Game {
             layer.write_all(&ctx.queue, &tiles);
             layer.set_tile_defs(&ctx.queue, 10, &[TileDef::animated(10, 5, 400)]);
 
-            let address_modes = {
-                use tile_layer_renderer::{AddressMode, AddressModes, Border};
-                AddressModes {
-                    horizontal: AddressMode::MirrorMap,
-                    vertical: AddressMode::Repeat,
-                    border: Border::TRANSPARENT,
-                }
-            };
+            // let address_modes = {
+            //     use tile_layer_renderer::{AddressMode, AddressModes, Border};
+            //     AddressModes {
+            //         horizontal: AddressMode::MirrorMap,
+            //         vertical: AddressMode::Repeat,
+            //         border: Border::TRANSPARENT,
+            //     }
+            // };
 
-            layer.set_address_modes(&ctx.queue, address_modes);
+            // layer.set_address_modes(&ctx.queue, address_modes);
+            use tile_layer_renderer::{AddressMode, AddressModes};
+            layer.set_address_modes(&ctx.queue, AddressModes::both(AddressMode::Repeat));
 
             layer
         };
@@ -113,6 +178,13 @@ impl Game {
             let view_size = [VIEW_SIZE[0] as f32, VIEW_SIZE[1] as f32];
             TileView::new(&ctx.device, &tilemap_pipeline, &ViewParams::new(view_size))
         };
+
+        let transform_table = TransformTable::per_row(&ctx.device, &tilemap_pipeline, VIEW_SIZE[1]);
+        transform_table.write_transforms(
+            &ctx.queue,
+            0,
+            &slight_perspective_rows(VIEW_SIZE, 1.5, 1.0, 136.0, 0.0),
+        );
 
         Game {
             framerate_tracker: FrameRateTracker::new(120),
@@ -125,6 +197,7 @@ impl Game {
             time: 0.0,
             controls: Default::default(),
             camera: [0.0, 0.0],
+            transform_table,
         }
     }
 
@@ -178,11 +251,15 @@ impl ChadApp for Game {
                     }
                 } else if let PhysicalKey::Code(code) = physical_key {
                     use ElementState::{Pressed, Released};
-                    use KeyCode::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ShiftLeft};
+                    use KeyCode::{
+                        ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ControlLeft, ShiftLeft,
+                    };
 
                     match (state, code) {
                         (Pressed, ShiftLeft) => self.controls.shift = true,
                         (Released, ShiftLeft) => self.controls.shift = false,
+                        (Pressed, ControlLeft) => self.controls.ctrl = true,
+                        (Released, ControlLeft) => self.controls.ctrl = false,
                         (Pressed, ArrowRight) => self.controls.right = true,
                         (Released, ArrowRight) => self.controls.right = false,
                         (Pressed, ArrowLeft) => self.controls.left = true,
@@ -226,6 +303,7 @@ impl ChadApp for Game {
             }
 
             let multiplier = if self.controls.shift { 4.0 } else { 1.0 };
+            let multiplier = if self.controls.ctrl { 64.0 } else { multiplier };
 
             move_vec[0] *= SPEED * ctx.dt * multiplier;
             move_vec[1] *= SPEED * ctx.dt * multiplier;
@@ -234,6 +312,17 @@ impl ChadApp for Game {
 
         self.camera[0] += move_vec[0];
         self.camera[1] += move_vec[1];
+
+        let player = [
+            self.camera[0] + VIEW_SIZE[0] as f32 / 2.0,
+            self.camera[1] + VIEW_SIZE[1] as f32 / 2.0,
+        ];
+
+        self.transform_table.write_transforms(
+            &ctx.queue,
+            0,
+            &slight_perspective_rows(VIEW_SIZE, 1.5, 1.0, 136.0, 0.0),
+        );
     }
 
     fn frame(&mut self, ctx: &mut Ctx, view: &wgpu::TextureView) {
@@ -267,8 +356,14 @@ impl ChadApp for Game {
             };
 
             self.tile_view.update(&ctx.queue, &params);
-            self.tilemap_pipeline
-                .draw(&mut pass, &self.tile_layer, &self.tile_view);
+            // self.tilemap_pipeline
+            //     .draw(&mut pass, &self.tile_layer, &self.tile_view);
+            self.tilemap_pipeline.draw_with_transforms(
+                &mut pass,
+                &self.tile_layer,
+                &self.tile_view,
+                &self.transform_table,
+            );
         }
 
         self.image_renderer.render(&mut encoder, view, None);

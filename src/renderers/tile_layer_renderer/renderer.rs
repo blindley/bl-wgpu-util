@@ -5,6 +5,7 @@ use wgpu::util::DeviceExt;
 
 use super::address::{AddressModes, Border};
 use super::tile::{self, TileDef};
+use super::transform::{create_table_bind_group, TableUniform, Transform, TransformTable};
 
 const SHADER_SOURCE: &str = include_str!("tilemap.wgsl");
 
@@ -16,6 +17,8 @@ pub struct TilemapPipeline {
     pipeline: wgpu::RenderPipeline,
     layer_layout: wgpu::BindGroupLayout,
     view_layout: wgpu::BindGroupLayout,
+    pub(super) table_layout: wgpu::BindGroupLayout,
+    default_table: wgpu::BindGroup,
 }
 
 /// Describes the render target a [`TilemapPipeline`] draws into.
@@ -120,9 +123,62 @@ impl TilemapPipeline {
             }],
         });
 
+        // Group 2: the transform table (see `TransformTable`).
+        let table_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tilemap transform table bind group layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(
+                            std::mem::size_of::<TableUniform>() as u64
+                        ),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(std::mem::size_of::<Transform>() as u64),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(std::mem::size_of::<[f32; 2]>() as u64),
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        // Bound when drawing without a table: global mode, dummy storage.
+        let default_storage = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("tilemap default transform storage"),
+            contents: bytemuck::bytes_of(&Transform::IDENTITY),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let default_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("tilemap default transform params"),
+            contents: bytemuck::bytes_of(&TableUniform::GLOBAL),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let default_table =
+            create_table_bind_group(device, &table_layout, &default_uniform, &default_storage);
+
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("tilemap pipeline layout"),
-            bind_group_layouts: &[Some(&layer_layout), Some(&view_layout)],
+            bind_group_layouts: &[Some(&layer_layout), Some(&view_layout), Some(&table_layout)],
             immediate_size: 0,
         });
 
@@ -165,6 +221,8 @@ impl TilemapPipeline {
             pipeline,
             layer_layout,
             view_layout,
+            table_layout,
+            default_table,
         }
     }
 
@@ -172,12 +230,37 @@ impl TilemapPipeline {
     ///
     /// The layer covers the pass's current viewport (the whole target unless
     /// you called `set_viewport`). Use `set_scissor_rect` to clip it further.
-    /// This sets the pipeline and bind groups 0 and 1 and leaves everything
-    /// else in the pass alone.
+    /// Every pixel is transformed by the view's single
+    /// [`transform`](ViewParams::transform). This sets the pipeline and bind
+    /// groups 0 to 2 and leaves everything else in the pass alone.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, layer: &TileLayer, view: &TileView) {
+        self.draw_impl(pass, layer, view, &self.default_table);
+    }
+
+    /// Like [`draw`](Self::draw), but the transform comes from `table`: per
+    /// pixel row, per pixel column, or per pixel. The table must cover the
+    /// viewport being drawn into.
+    pub fn draw_with_transforms(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        layer: &TileLayer,
+        view: &TileView,
+        table: &TransformTable,
+    ) {
+        self.draw_impl(pass, layer, view, table.bind_group());
+    }
+
+    fn draw_impl(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        layer: &TileLayer,
+        view: &TileView,
+        table: &wgpu::BindGroup,
+    ) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &layer.bind_group, &[]);
         pass.set_bind_group(1, &view.bind_group, &[]);
+        pass.set_bind_group(2, table, &[]);
         pass.draw(0..3, 0..1);
     }
 }
@@ -495,7 +578,9 @@ pub struct ViewParams {
     /// Size in pixels of the viewport the layer is drawn into. Must match the
     /// actual viewport (or render target size if you did not set one).
     pub viewport_size: [f32; 2],
-    /// World position, in pixels, shown at the top-left of the viewport.
+    /// Layer position, in pixels, added to every pixel's position after any
+    /// transform. With no transform this is the layer position shown at the
+    /// top-left of the viewport.
     pub camera: [f32; 2],
     /// Screen pixels per world pixel. Integer values keep pixel art crisp.
     pub zoom: f32,
@@ -503,6 +588,10 @@ pub struct ViewParams {
     pub time_ms: u32,
     /// Layer opacity, 0.0 to 1.0.
     pub opacity: f32,
+    /// The single transform applied to every pixel's (zoomed) screen position
+    /// by [`TilemapPipeline::draw`], before the camera is added. Ignored when
+    /// drawing with a [`TransformTable`].
+    pub transform: Transform,
 }
 
 impl ViewParams {
@@ -514,6 +603,7 @@ impl ViewParams {
             zoom: 1.0,
             time_ms: 0,
             opacity: 1.0,
+            transform: Transform::IDENTITY,
         }
     }
 
@@ -540,6 +630,12 @@ impl ViewParams {
         self.opacity = opacity;
         self
     }
+
+    /// Sets the single transform applied to every pixel.
+    pub fn with_transform(mut self, transform: Transform) -> Self {
+        self.transform = transform;
+        self
+    }
 }
 
 #[repr(C)]
@@ -551,6 +647,7 @@ struct ViewUniform {
     time_ms: u32,
     opacity: f32,
     _pad: u32,
+    transform: Transform,
 }
 
 impl From<&ViewParams> for ViewUniform {
@@ -562,6 +659,7 @@ impl From<&ViewParams> for ViewUniform {
             time_ms: p.time_ms,
             opacity: p.opacity,
             _pad: 0,
+            transform: p.transform,
         }
     }
 }
