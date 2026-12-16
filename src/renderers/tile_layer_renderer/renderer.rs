@@ -7,13 +7,13 @@ use super::address::{AddressModes, Border};
 use super::tile::{self, TileDef};
 use super::transform::{TableUniform, Transform, TransformTable, create_table_bind_group};
 
-const SHADER_SOURCE: &str = include_str!("tilemap.wgsl");
+const SHADER_SOURCE: &str = include_str!("tile_layer.wgsl");
 
 /// The GPU pipeline shared by every [`TileLayer`] and [`TileView`] that render
 /// into the same kind of target.
 ///
 /// Create one per (color format, sample count, depth format) combination.
-pub struct TilemapPipeline {
+pub struct TileLayerRenderer {
     pipeline: wgpu::RenderPipeline,
     layer_layout: wgpu::BindGroupLayout,
     view_layout: wgpu::BindGroupLayout,
@@ -21,9 +21,9 @@ pub struct TilemapPipeline {
     default_table: wgpu::BindGroup,
 }
 
-/// Describes the render target a [`TilemapPipeline`] draws into.
+/// Describes the render target a [`TileLayerRenderer`] draws into.
 #[derive(Clone, Debug)]
-pub struct TilemapPipelineDesc {
+pub struct TileLayerRendererDescription {
     /// Color format of the render target.
     pub target_format: wgpu::TextureFormat,
     /// MSAA sample count of the render pass (1 for none).
@@ -35,7 +35,7 @@ pub struct TilemapPipelineDesc {
     pub blend: Option<wgpu::BlendState>,
 }
 
-impl TilemapPipelineDesc {
+impl TileLayerRendererDescription {
     /// Plain color target, no MSAA, no depth, alpha blending.
     pub fn new(target_format: wgpu::TextureFormat) -> Self {
         Self {
@@ -47,17 +47,17 @@ impl TilemapPipelineDesc {
     }
 }
 
-impl TilemapPipeline {
+impl TileLayerRenderer {
     /// Creates the pipeline for a plain color target.
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
-        Self::with_desc(device, &TilemapPipelineDesc::new(target_format))
+        Self::with_desc(device, &TileLayerRendererDescription::new(target_format))
     }
 
     /// Creates the pipeline with full control over the target description.
-    pub fn with_desc(device: &wgpu::Device, desc: &TilemapPipelineDesc) -> Self {
+    pub fn with_desc(device: &wgpu::Device, desc: &TileLayerRendererDescription) -> Self {
         // Group 0: the layer (data that rarely changes).
         let layer_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("tilemap layer bind group layout"),
+            label: Some("tile layer bind group layout"),
             entries: &[
                 // 0: layer parameters (map size, tile size, atlas columns)
                 wgpu::BindGroupLayoutEntry {
@@ -110,7 +110,7 @@ impl TilemapPipeline {
 
         // Group 1: the view (data that can change every frame).
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("tilemap view bind group layout"),
+            label: Some("tile layer view bind group layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -125,7 +125,7 @@ impl TilemapPipeline {
 
         // Group 2: the transform table (see `TransformTable`).
         let table_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("tilemap transform table bind group layout"),
+            label: Some("tile layer transform table bind group layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -164,12 +164,12 @@ impl TilemapPipeline {
 
         // Bound when drawing without a table: global mode, dummy storage.
         let default_storage = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("tilemap default transform storage"),
+            label: Some("tile layer default transform storage"),
             contents: bytemuck::bytes_of(&Transform::IDENTITY),
             usage: wgpu::BufferUsages::STORAGE,
         });
         let default_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("tilemap default transform params"),
+            label: Some("tile layer default transform params"),
             contents: bytemuck::bytes_of(&TableUniform::GLOBAL),
             usage: wgpu::BufferUsages::UNIFORM,
         });
@@ -177,18 +177,18 @@ impl TilemapPipeline {
             create_table_bind_group(device, &table_layout, &default_uniform, &default_storage);
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("tilemap pipeline layout"),
+            label: Some("tile layer pipeline layout"),
             bind_group_layouts: &[Some(&layer_layout), Some(&view_layout), Some(&table_layout)],
             immediate_size: 0,
         });
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("tilemap shader"),
+            label: Some("tile layer shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER_SOURCE.into()),
         });
 
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("tilemap pipeline"),
+            label: Some("tile layer pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -329,7 +329,7 @@ impl LayerUniform {
 /// A layer only changes when you edit tiles, tile definitions, or swap the
 /// atlas. How it is seen (camera, zoom, animation clock, opacity) lives in a
 /// separate [`TileView`], so drawing never modifies the layer. Draw it with
-/// [`TilemapPipeline::draw`].
+/// [`TileLayerRenderer::draw`].
 pub struct TileLayer {
     map_texture: wgpu::Texture,
     map_view: wgpu::TextureView,
@@ -354,7 +354,7 @@ impl TileLayer {
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        pipeline: &TilemapPipeline,
+        pipeline: &TileLayerRenderer,
         desc: &TileLayerDesc<'_>,
     ) -> Self {
         let [mw, mh] = desc.map_size;
@@ -449,7 +449,7 @@ impl TileLayer {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        pipeline: &TilemapPipeline,
+        pipeline: &TileLayerRenderer,
         atlas_view: &wgpu::TextureView,
         atlas_size: [u32; 2],
     ) {
@@ -590,7 +590,7 @@ pub struct ViewParams {
     /// Layer opacity, 0.0 to 1.0.
     pub opacity: f32,
     /// The single transform applied to every pixel's (zoomed) screen position
-    /// by [`TilemapPipeline::draw`], before the camera is added. Ignored when
+    /// by [`TileLayerRenderer::draw`], before the camera is added. Ignored when
     /// drawing with a [`TransformTable`].
     pub transform: Transform,
 }
@@ -678,14 +678,14 @@ pub struct TileView {
 
 impl TileView {
     /// Creates a view with the given initial parameters.
-    pub fn new(device: &wgpu::Device, pipeline: &TilemapPipeline, params: &ViewParams) -> Self {
+    pub fn new(device: &wgpu::Device, pipeline: &TileLayerRenderer, params: &ViewParams) -> Self {
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("tilemap view"),
+            label: Some("tile layer view"),
             contents: bytemuck::bytes_of(&ViewUniform::from(params)),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("tilemap view bind group"),
+            label: Some("tile layer view bind group"),
             layout: &pipeline.view_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,

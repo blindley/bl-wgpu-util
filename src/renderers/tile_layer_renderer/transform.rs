@@ -4,7 +4,7 @@
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use super::renderer::TilemapPipeline;
+use super::renderer::TileLayerRenderer;
 
 /// A 2x2 matrix with a pivot, like the SNES Mode 7 registers A, B, C, D and
 /// CX, CY, plus an extra offset.
@@ -178,7 +178,7 @@ impl TransformTable {
     /// # Panics
     /// Panics if `rows` is zero or the table exceeds the device's storage
     /// buffer binding size limit.
-    pub fn per_row(device: &wgpu::Device, pipeline: &TilemapPipeline, rows: u32) -> Self {
+    pub fn per_row(device: &wgpu::Device, pipeline: &TileLayerRenderer, rows: u32) -> Self {
         assert!(rows > 0, "table must have at least one row");
         let entries = vec![Transform::IDENTITY; rows as usize];
         Self::create(
@@ -196,7 +196,7 @@ impl TransformTable {
     /// # Panics
     /// Panics if `columns` is zero or the table exceeds the device's storage
     /// buffer binding size limit.
-    pub fn per_column(device: &wgpu::Device, pipeline: &TilemapPipeline, columns: u32) -> Self {
+    pub fn per_column(device: &wgpu::Device, pipeline: &TileLayerRenderer, columns: u32) -> Self {
         assert!(columns > 0, "table must have at least one column");
         let entries = vec![Transform::IDENTITY; columns as usize];
         Self::create(
@@ -216,7 +216,7 @@ impl TransformTable {
     /// # Panics
     /// Panics on a zero size or if the table exceeds the device's storage
     /// buffer binding size limit.
-    pub fn per_pixel(device: &wgpu::Device, pipeline: &TilemapPipeline, size: [u32; 2]) -> Self {
+    pub fn per_pixel(device: &wgpu::Device, pipeline: &TileLayerRenderer, size: [u32; 2]) -> Self {
         let [w, h] = size;
         assert!(w > 0 && h > 0, "table size must be non-zero");
         let mut positions = Vec::with_capacity(w as usize * h as usize);
@@ -237,7 +237,7 @@ impl TransformTable {
 
     fn create(
         device: &wgpu::Device,
-        pipeline: &TilemapPipeline,
+        pipeline: &TileLayerRenderer,
         mode: TransformMode,
         width: u32,
         height: u32,

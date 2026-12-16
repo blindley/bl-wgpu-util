@@ -9,7 +9,7 @@ use bl_wgpu_util::image::Image;
 use bl_wgpu_util::renderers;
 use renderers::image_renderer::ImageRenderer;
 use renderers::tile_layer_renderer::{
-    self, TileLayer, TileView, TilemapPipeline, Transform, TransformTable,
+    self, TileLayer, TileLayerRenderer, TileView, Transform, TransformTable,
 };
 
 const VIEW_SIZE: [u32; 2] = [256, 224];
@@ -60,7 +60,7 @@ struct Game {
     offscreen_texture_view: wgpu::TextureView,
     image_renderer: ImageRenderer,
     tile_layer: TileLayer,
-    tilemap_pipeline: TilemapPipeline,
+    tilemap_pipeline: TileLayerRenderer,
     tile_view: TileView,
     time: f32,
     controls: Controls,
@@ -94,7 +94,7 @@ impl Game {
             image_renderer
         };
 
-        let tilemap_pipeline = TilemapPipeline::new(&ctx.device, _offscreen_texture.format());
+        let tilemap_pipeline = TileLayerRenderer::new(&ctx.device, _offscreen_texture.format());
 
         let tile_layer = {
             use tile_layer_renderer::{TileDef, TileLayerDesc};

@@ -217,7 +217,7 @@ mod transform;
 
 pub use address::{AddressMode, AddressModes, Border};
 pub use renderer::{
-    TileLayer, TileLayerDesc, TileView, TilemapPipeline, TilemapPipelineDesc, ViewParams,
+    TileLayer, TileLayerDesc, TileLayerRenderer, TileLayerRendererDescription, TileView, ViewParams,
 };
 pub use tile::TileDef;
 pub use transform::{Transform, TransformMode, TransformTable};
