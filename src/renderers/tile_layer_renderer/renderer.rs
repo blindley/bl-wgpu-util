@@ -3,6 +3,8 @@ use std::num::NonZeroU64;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+use crate::Viewport;
+
 use super::address::{AddressModes, Border};
 use super::tile::{self, TileDef};
 use super::transform::{TableUniform, Transform, TransformTable, create_table_bind_group};
@@ -233,35 +235,67 @@ impl TileLayerRenderer {
     /// Every pixel is transformed by the view's single
     /// [`transform`](ViewParams::transform). This sets the pipeline and bind
     /// groups 0 to 2 and leaves everything else in the pass alone.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, layer: &TileLayer, view: &TileView) {
-        self.draw_impl(pass, layer, view, &self.default_table);
-    }
-
-    /// Like [`draw`](Self::draw), but the transform comes from `table`: per
-    /// pixel row, per pixel column, or per pixel. The table must cover the
-    /// viewport being drawn into.
-    pub fn draw_with_transforms(
+    pub fn render_with_pass(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        layer: &TileLayer,
-        view: &TileView,
-        table: &TransformTable,
+        viewport: Option<Viewport>,
+        tile_layer: &TileLayer,
+        tile_view: &TileView,
+        transform_table: Option<&TransformTable>,
     ) {
-        self.draw_impl(pass, layer, view, table.bind_group());
-    }
-
-    fn draw_impl(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        layer: &TileLayer,
-        view: &TileView,
-        table: &wgpu::BindGroup,
-    ) {
+        let table = match transform_table {
+            Some(table) => table.bind_group(),
+            None => &self.default_table,
+        };
+        // self.draw_impl(pass, viewport, layer, view, table);
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &layer.bind_group, &[]);
-        pass.set_bind_group(1, &view.bind_group, &[]);
+        if let Some(viewport) = viewport {
+            if !viewport.area_is_positive() {
+                return;
+            }
+
+            viewport.apply(pass);
+        }
+
+        pass.set_bind_group(0, &tile_layer.bind_group, &[]);
+        pass.set_bind_group(1, &tile_view.bind_group, &[]);
         pass.set_bind_group(2, table, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    pub fn render(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        viewport: Option<Viewport>,
+        tile_layer: &TileLayer,
+        tile_view: &TileView,
+        transform_table: Option<&TransformTable>,
+    ) {
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        self.render_with_pass(
+            &mut render_pass,
+            viewport,
+            tile_layer,
+            tile_view,
+            transform_table,
+        );
     }
 }
 

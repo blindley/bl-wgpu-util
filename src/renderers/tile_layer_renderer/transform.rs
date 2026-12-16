@@ -147,7 +147,7 @@ pub(super) fn create_table_bind_group(
 /// A table of transforms (or final positions) in a GPU storage buffer, indexed
 /// by the pixel being drawn.
 ///
-/// Draw with it using [`TilemapPipeline::draw_with_transforms`]. Its size must
+/// Draw with it using [`TilemapPipeline::draw`]. Its size must
 /// cover the viewport you draw into: one entry per row, per column, or per
 /// pixel (indices past the end clamp to the last entry).
 ///

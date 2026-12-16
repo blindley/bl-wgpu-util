@@ -56,11 +56,10 @@ fn slight_perspective_rows(
 
 struct Game {
     framerate_tracker: FrameRateTracker,
-    _offscreen_texture: wgpu::Texture,
     offscreen_texture_view: wgpu::TextureView,
     image_renderer: ImageRenderer,
     tile_layer: TileLayer,
-    tilemap_pipeline: TileLayerRenderer,
+    tile_layer_renderer: TileLayerRenderer,
     tile_view: TileView,
     time: f32,
     controls: Controls,
@@ -94,7 +93,7 @@ impl Game {
             image_renderer
         };
 
-        let tilemap_pipeline = TileLayerRenderer::new(&ctx.device, _offscreen_texture.format());
+        let tile_layer_renderer = TileLayerRenderer::new(&ctx.device, _offscreen_texture.format());
 
         let tile_layer = {
             use tile_layer_renderer::{TileDef, TileLayerDesc};
@@ -118,7 +117,7 @@ impl Game {
                 tile_def_count: 20,
             };
 
-            let mut layer = TileLayer::new(&ctx.device, &ctx.queue, &tilemap_pipeline, &desc);
+            let mut layer = TileLayer::new(&ctx.device, &ctx.queue, &tile_layer_renderer, &desc);
 
             let mut tiles = Vec::new();
             for i in 0..(map_size[0] * map_size[1]) {
@@ -147,10 +146,15 @@ impl Game {
         let tile_view = {
             use tile_layer_renderer::ViewParams;
             let view_size = [VIEW_SIZE[0] as f32, VIEW_SIZE[1] as f32];
-            TileView::new(&ctx.device, &tilemap_pipeline, &ViewParams::new(view_size))
+            TileView::new(
+                &ctx.device,
+                &tile_layer_renderer,
+                &ViewParams::new(view_size),
+            )
         };
 
-        let transform_table = TransformTable::per_row(&ctx.device, &tilemap_pipeline, VIEW_SIZE[1]);
+        let transform_table =
+            TransformTable::per_row(&ctx.device, &tile_layer_renderer, VIEW_SIZE[1]);
         transform_table.write_transforms(
             &ctx.queue,
             0,
@@ -159,10 +163,9 @@ impl Game {
 
         Game {
             framerate_tracker: FrameRateTracker::new(120),
-            _offscreen_texture,
             offscreen_texture_view,
             image_renderer,
-            tilemap_pipeline,
+            tile_layer_renderer,
             tile_layer,
             tile_view,
             time: 0.0,
@@ -295,23 +298,6 @@ impl ChadApp for Game {
         let mut encoder = ctx.device.create_command_encoder(&Default::default());
 
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.offscreen_texture_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
             let params = {
                 use tile_layer_renderer::ViewParams;
                 let viewport_size = [VIEW_SIZE[0] as f32, VIEW_SIZE[1] as f32];
@@ -322,13 +308,14 @@ impl ChadApp for Game {
             };
 
             self.tile_view.update(&ctx.queue, &params);
-            // self.tilemap_pipeline
-            //     .draw(&mut pass, &self.tile_layer, &self.tile_view);
-            self.tilemap_pipeline.draw_with_transforms(
-                &mut pass,
+
+            self.tile_layer_renderer.render(
+                &mut encoder,
+                &self.offscreen_texture_view,
+                None,
                 &self.tile_layer,
                 &self.tile_view,
-                &self.transform_table,
+                Some(&self.transform_table),
             );
         }
 
