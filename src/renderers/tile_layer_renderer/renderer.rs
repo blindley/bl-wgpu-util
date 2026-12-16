@@ -5,7 +5,7 @@ use wgpu::util::DeviceExt;
 
 use super::address::{AddressModes, Border};
 use super::tile::{self, TileDef};
-use super::transform::{create_table_bind_group, TableUniform, Transform, TransformTable};
+use super::transform::{TableUniform, Transform, TransformTable, create_table_bind_group};
 
 const SHADER_SOURCE: &str = include_str!("tilemap.wgsl");
 
@@ -397,7 +397,8 @@ impl TileLayer {
         });
 
         let address_modes = AddressModes::default();
-        let uniform = LayerUniform::new(desc.map_size, desc.tile_size, atlas_columns, &address_modes);
+        let uniform =
+            LayerUniform::new(desc.map_size, desc.tile_size, atlas_columns, &address_modes);
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: desc.label,
             contents: bytemuck::bytes_of(&uniform),

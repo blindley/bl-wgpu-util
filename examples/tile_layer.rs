@@ -1,5 +1,5 @@
 mod common;
-use common::FrameRateTracker;
+use common::fps::FrameRateTracker;
 
 use chad::winit::event::WindowEvent;
 use chad::{ChadApp, Config, Ctx, wgpu};
@@ -22,35 +22,6 @@ struct Controls {
     down: bool,
     left: bool,
     right: bool,
-}
-
-fn perspective_rows(
-    viewport: [u32; 2], // pixels
-    horizon: f32,       // screen row of the horizon (sets the pitch)
-    focal: f32,         // focal length in pixels (bigger = narrower view)
-    height: f32,        // camera height in layer pixels
-    position: [f32; 2], // camera position in layer pixels
-    heading: f32,       // radians; 0 looks up the map, positive turns clockwise
-) -> Vec<Transform> {
-    let [w, h] = viewport;
-    let w = w as f32;
-    let (sin, cos) = heading.sin_cos();
-    let forward = [sin, -cos];
-    let right = [cos, sin];
-
-    (0..h)
-        .map(|y| {
-            let below = (y as f32 + 0.5 - horizon).max(0.5);
-            let s = height / below; // layer pixels per screen pixel, sideways
-            let depth = s * focal; // layer pixels ahead of the camera
-            Transform::new([[s * right[0], 0.0], [s * right[1], 0.0]], [w / 2.0, 0.0]).with_offset(
-                [
-                    position[0] + depth * forward[0] - w / 2.0,
-                    position[1] + depth * forward[1],
-                ],
-            )
-        })
-        .collect()
 }
 
 fn slight_perspective_rows(
@@ -313,11 +284,6 @@ impl ChadApp for Game {
         self.camera[0] += move_vec[0];
         self.camera[1] += move_vec[1];
 
-        let player = [
-            self.camera[0] + VIEW_SIZE[0] as f32 / 2.0,
-            self.camera[1] + VIEW_SIZE[1] as f32 / 2.0,
-        ];
-
         self.transform_table.write_transforms(
             &ctx.queue,
             0,
@@ -376,8 +342,8 @@ impl ChadApp for Game {
 }
 
 fn load_hex_grid() -> Image {
-    let bytes = include_bytes!("data/hex-grid-super-small.png");
-    Image::load_from_bytes(bytes).unwrap()
+    // let bytes = include_bytes!("data/hex-grid-super-small.png");
+    common::hex_tile_image::generate_hex_tile_image(0x8791546)
 }
 
 fn main() {

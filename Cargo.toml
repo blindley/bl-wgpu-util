@@ -17,10 +17,6 @@ image = "0.25.10"
 wgpu = "30.0.2"
 half = { version = "2.7.1", features = ["bytemuck"] }
 glam = { version = "0.33", features = ["bytemuck", "encase"] }
-vector-text-hershey = "0.1.1"
-vector-text-core = "0.1.0"
-bl-linefont = "0.1.0"
 
 [dev-dependencies]
 chad = "0.2.0"
-
